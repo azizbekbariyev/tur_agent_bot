@@ -45,18 +45,27 @@ export class SettingsController {
 
   @Get()
   @UseGuards(JwtAuthGuard)
-  getSettings() {
-    return this.settingsService.get();
+  async getSettings() {
+    // 5.6a: shareManaged - ulush qoidasi login serverida (superadmin); filialda foiz faqat o'qish uchun
+    const [settings, shareManaged] = await Promise.all([
+      this.settingsService.get(),
+      this.settingsService.shareManaged(),
+    ]);
+    return { ...settings, shareManaged };
   }
 
   @Patch()
   @UseGuards(JwtAuthGuard)
-  updateSettings(
+  async updateSettings(
     @Req() req: { user: UserReq },
     @Body() body: UpdateSettingsDto,
   ) {
     requireAdmin(req.user);
-    return this.settingsService.update(body);
+    const [settings, shareManaged] = await Promise.all([
+      this.settingsService.update(body),
+      this.settingsService.shareManaged(),
+    ]);
+    return { ...settings, shareManaged };
   }
 
   @Post('logo')

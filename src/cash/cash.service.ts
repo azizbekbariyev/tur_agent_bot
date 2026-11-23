@@ -34,6 +34,8 @@ import { revokeUserSessions } from '../auth/sessions';
 import { isValidUsername, normalizeUsername } from '../common/username';
 import { CashNotificationService } from './cash-notification.service';
 import { SettingsService } from '../settings/settings.service';
+import { ShareService } from '../settings/share.service';
+import { dayLabel, ruleFor } from './share-engine';
 import { linkPassengersToClients } from '../clients/client-link';
 import { findOrCreatePartner } from '../partners/partners.service';
 import {
@@ -51,6 +53,7 @@ import {
   tashkentDate,
   daysBetween,
   tashkentMidnight,
+  tashkentWeekday,
 } from '../common/date';
 import { escapeLike } from '../common/text';
 import { LoginServerClient } from '../auth/login-server.client';
@@ -85,8 +88,6 @@ import {
   participantShare,
   DEBT_THRESHOLD,
   PROFIT_SQL,
-  getTotalShare,
-  getPersonalShare,
   getBrutto,
   getDebt,
   getNetto,
@@ -259,6 +260,7 @@ export class CashService {
     private readonly cashNotificationService: CashNotificationService,
     private readonly settingsService: SettingsService,
     private readonly loginServer: LoginServerClient,
+    private readonly shareService: ShareService,
   ) {}
 
   /* ================================ yordamchilar ================================ */
@@ -384,6 +386,7 @@ export class CashService {
       .leftJoinAndSelect('c.moneys', 'm')
       .leftJoinAndSelect('c.cashServices', 'cs')
       .leftJoinAndSelect('c.additionalUser', 'au')
+      .leftJoinAndSelect('c.user', 'ou')
       .where('c.is_deleted = false')
       .andWhere(ACTIVE_STATUS_SQL)
       .andWhere('c.created_at BETWEEN :start AND :end', { start, end });
@@ -510,7 +513,6 @@ export class CashService {
   async getDashboard(user: UserReq, dto: DashboardFilterDto) {
     const start = parseDate(dto.startDate, 'startDate');
     const end = parseDate(dto.endDate, 'endDate');
-    const sharePercent = await this.settingsService.getSharePercent();
 
     // Sanoq uchun barcha holatlar, pul hisobiga faqat faollari kiradi
     const countsQb = this.cashRepository
@@ -528,6 +530,7 @@ export class CashService {
     ]);
     const count = (s: string) =>
       num(countRows.find((r) => r.status === s)?.count);
+    const shares = await this.shareService.bonusesFor(active);
 
     let totalBrutto = 0;
     let totalNetto = 0;
@@ -548,7 +551,7 @@ export class CashService {
       grossProfit += getProfit(cash);
       totalPaid += getPaidAmount(cash);
       // Firmadan chiqadigan jami ulush: qo'shimcha xodim bo'lsa ikkala yarmi ham (egasi qarori a)
-      employeeShare += getTotalShare(cash, sharePercent);
+      employeeShare += ShareService.total(shares, cash.id);
       touristCount += num(cash.turist_count);
       if (debt > 0) {
         debtorSum += debt;
@@ -643,11 +646,24 @@ export class CashService {
     return days;
   }
 
-  /** Xodim ulushi SQL'da: asosiy foiz, juma (Toshkent) x1.25, qo'shimcha xodim bo'lsa yarmi */
-  private bonusSql(sharePercent: number) {
-    const pct = Number(sharePercent) / 100;
-    return `(${pct} * (CASE WHEN EXTRACT(DOW FROM ${sqlTashkent('c.created_at')}) = 5 THEN 1.25 ELSE 1 END)
-      * (CASE WHEN c.additional_user IS NOT NULL THEN 0.5 ELSE 1 END) * ${PROFIT_SQL})`;
+  /** 5.6a: davrdagi faol kassalar bo'yicha har xodimning ulushi (bonus foizlari tizimi; ShareService) */
+  private async employeeBonuses(start: Date, end: Date) {
+    const cashes = await this.cashRepository
+      .createQueryBuilder('c')
+      .leftJoinAndSelect('c.brutto', 'b')
+      .leftJoinAndSelect('c.cashServices', 'cs')
+      .leftJoinAndSelect('c.user', 'ou')
+      .leftJoinAndSelect('c.additionalUser', 'au')
+      .where('c.is_deleted = false')
+      .andWhere(ACTIVE_STATUS_SQL)
+      .andWhere('c.created_at BETWEEN :start AND :end', { start, end })
+      .getMany();
+    const shares = await this.shareService.bonusesFor(cashes);
+    const byUser = new Map<number, number>();
+    for (const list of shares.values())
+      for (const b of list)
+        byUser.set(b.userId, (byUser.get(b.userId) ?? 0) + b.bonus);
+    return byUser;
   }
 
   /**
@@ -663,8 +679,6 @@ export class CashService {
     const limit = opts.limit === undefined ? 7 : opts.limit;
     const startDate = parseDate(dto.startDate, 'startDate');
     const endDate = parseDate(dto.endDate, 'endDate');
-    const sharePercent = await this.settingsService.getSharePercent();
-    const bonusSql = this.bonusSql(sharePercent);
 
     const base = () =>
       this.applyScope(
@@ -683,38 +697,38 @@ export class CashService {
     // Kun Toshkent vaqti bo'yicha
     const dayExpr = `DATE_TRUNC('day', ${sqlTashkent('c.created_at')})`;
 
-    const [dailyRaw, destinationsRaw, employeesRaw] = await Promise.all([
-      base()
-        .select(`TO_CHAR(${dayExpr}, 'YYYY-MM-DD')`, 'date')
-        .addSelect(`COALESCE(SUM(${BRUTTO_UZS_SQL}), 0)`, 'brutto')
-        .addSelect(`COALESCE(SUM(${PROFIT_SQL}), 0)`, 'profit')
-        .addSelect('COALESCE(SUM(c.turist_count), 0)', 'tourists')
-        .addSelect('COUNT(c.id)', 'cashCount')
-        .groupBy(dayExpr)
-        .orderBy(dayExpr, 'ASC')
-        .getRawMany<Record<string, string>>(),
+    const [dailyRaw, destinationsRaw, employeesRaw, bonuses] =
+      await Promise.all([
+        base()
+          .select(`TO_CHAR(${dayExpr}, 'YYYY-MM-DD')`, 'date')
+          .addSelect(`COALESCE(SUM(${BRUTTO_UZS_SQL}), 0)`, 'brutto')
+          .addSelect(`COALESCE(SUM(${PROFIT_SQL}), 0)`, 'profit')
+          .addSelect('COALESCE(SUM(c.turist_count), 0)', 'tourists')
+          .addSelect('COUNT(c.id)', 'cashCount')
+          .groupBy(dayExpr)
+          .orderBy(dayExpr, 'ASC')
+          .getRawMany<Record<string, string>>(),
 
-      base()
-        .select('c.destination', 'name')
-        .addSelect('COALESCE(SUM(c.turist_count), 0)', 'tourists')
-        .addSelect('COUNT(c.id)', 'cashCount')
-        .addSelect(`COALESCE(SUM(${BRUTTO_UZS_SQL}), 0)`, 'brutto')
-        .addSelect(`COALESCE(SUM(${PROFIT_SQL}), 0)`, 'profit')
-        .groupBy('c.destination')
-        .orderBy('SUM(c.turist_count)', 'DESC')
-        .limit(limit ?? undefined)
-        .getRawMany<Record<string, string>>(),
+        base()
+          .select('c.destination', 'name')
+          .addSelect('COALESCE(SUM(c.turist_count), 0)', 'tourists')
+          .addSelect('COUNT(c.id)', 'cashCount')
+          .addSelect(`COALESCE(SUM(${BRUTTO_UZS_SQL}), 0)`, 'brutto')
+          .addSelect(`COALESCE(SUM(${PROFIT_SQL}), 0)`, 'profit')
+          .groupBy('c.destination')
+          .orderBy('SUM(c.turist_count)', 'DESC')
+          .limit(limit ?? undefined)
+          .getRawMany<Record<string, string>>(),
 
-      // Xodimlar reytingi (egasi qarori B): egasi va qo'shimcha xodim; qo'shimcha xodim bo'lsa pul
-      // summalari yarmidan, kassa soni har biriga 1. Faqat rahbar va buxgalter uchun.
-      canViewAll(user.role)
-        ? this.dataSource.query<Record<string, string>[]>(
-            `SELECT u.id, CONCAT(u.first_name, ' ', COALESCE(u.last_name, '')) AS name,
+        // Xodimlar reytingi (egasi qarori B): egasi va qo'shimcha xodim; qo'shimcha xodim bo'lsa pul
+        // summalari yarmidan, kassa soni har biriga 1. Faqat rahbar va buxgalter uchun.
+        canViewAll(user.role)
+          ? this.dataSource.query<Record<string, string>[]>(
+              `SELECT u.id, CONCAT(u.first_name, ' ', COALESCE(u.last_name, '')) AS name,
                     COUNT(DISTINCT c.id) AS "cashCount",
                     COALESCE(SUM(${PART_TOURISTS_SQL}), 0) AS tourists,
                     COALESCE(SUM(${BRUTTO_UZS_SQL} * ${SHARE_SQL}), 0) AS brutto,
                     COALESCE(SUM(${PROFIT_SQL} * ${SHARE_SQL}), 0) AS profit,
-                    COALESCE(SUM(${bonusSql}), 0) AS bonus,
                     u.account_id AS "accountId"
              FROM cash c LEFT JOIN brutto b ON b.id = c.brutto_id
              ${PARTICIPANTS_SQL}
@@ -724,10 +738,13 @@ export class CashService {
              GROUP BY u.id, u.first_name, u.last_name, u.account_id
              ORDER BY SUM(${PROFIT_SQL} * ${SHARE_SQL}) DESC, u.id
              ${limit ? `LIMIT ${Number(limit)}` : ''}`,
-            [startDate, endDate],
-          )
-        : Promise.resolve([] as Record<string, string>[]),
-    ]);
+              [startDate, endDate],
+            )
+          : Promise.resolve([] as Record<string, string>[]),
+        canViewAll(user.role)
+          ? this.employeeBonuses(startDate, endDate)
+          : Promise.resolve(new Map<number, number>()),
+      ]);
 
     const byDate = new Map(
       dailyRaw.map((r) => [
@@ -772,7 +789,7 @@ export class CashService {
         cashCount: num(r.cashCount),
         brutto: num(r.brutto),
         profit: num(r.profit),
-        bonus: num(r.bonus),
+        bonus: bonuses.get(num(r.id)) ?? 0,
         ...(opts.withAccountId ? { accountId: r.accountId ?? null } : {}),
       })),
     };
@@ -818,7 +835,6 @@ export class CashService {
     const end = parseDate(dto.endDate, 'endDate');
     const { prevStart, prevEnd } = previousPeriod(start, end);
     const settings = await this.settingsService.get();
-    const sharePercent = settings.employeeSharePercent;
 
     const own = (s: Date, e: Date) =>
       this.cashRepository
@@ -870,6 +886,13 @@ export class CashService {
           })
           .getMany(),
       ]);
+    // 5.6a: ulush kassa sanasidagi qoida bo'yicha (bonus foizlari tizimi)
+    const [curShares, prevShares, rules] = await Promise.all([
+      this.shareService.bonusesFor(current),
+      this.shareService.bonusesFor(previous),
+      this.shareService.rules(),
+    ]);
+    const todayRule = ruleFor(rules, tashkentDate(new Date()));
     const prevCashCount = previous.length;
 
     // Reyting: faol xodimlar (va o'zi) yalpi foyda bo'yicha
@@ -975,7 +998,10 @@ export class CashService {
         profit: Math.round(dailyProfit.get(date) ?? 0),
       })),
       bonus: Math.round(
-        sum(current, (c) => getPersonalShare(c, user.id, sharePercent)),
+        sum(
+          current,
+          (c) => ShareService.of(curShares, c.id, user.id)?.bonus ?? 0,
+        ),
       ),
       // Oldingi xuddi shunday davr - solishtirish uchun
       prev: {
@@ -984,7 +1010,10 @@ export class CashService {
         cashCount: prevCashCount,
         profitPct: pctOf(prevProfit, prevBrutto),
         bonus: Math.round(
-          sum(previous, (c) => getPersonalShare(c, user.id, sharePercent)),
+          sum(
+            previous,
+            (c) => ShareService.of(prevShares, c.id, user.id)?.bonus ?? 0,
+          ),
         ),
       },
       trend: trend.map((t) => ({ ...t, profit: Math.round(t.profit) })),
@@ -1006,7 +1035,16 @@ export class CashService {
         .filter((c) => c.status === 'pending_approval')
         .sort(byDeparture)
         .map((c) => ({ ...brief(c), ...note(c, 'pending_approval') })),
-      bonusPercent: sharePercent,
+      bonusPercent: todayRule.basePct,
+      // 5.6a: bugungi qoida - bonus kunlari ("Juma · +5%") va pog'onalar bormi
+      bonusDays: Object.entries(todayRule.dayBonus)
+        .filter(([, v]) => Number(v))
+        .map(([wd, v]) => ({
+          weekday: Number(wd),
+          pct: Number(v),
+          label: dayLabel(Number(wd), Number(v)),
+        })),
+      hasTiers: !!todayRule.tiers,
       rank,
       rankTotal: ids.size,
       monthlyTarget: me?.monthlyTarget ?? settings.monthlyTarget,
@@ -2220,7 +2258,6 @@ export class CashService {
     requireManager(actor);
     const start = parseDate(startDate, 'startDate');
     const end = parseDate(endDate, 'endDate');
-    const sharePercent = await this.settingsService.getSharePercent();
 
     const targetUser = await this.userRepository.findOne({
       where: { id: targetUserId },
@@ -2242,9 +2279,13 @@ export class CashService {
       .orderBy('c.departure_date', 'ASC')
       .getMany();
 
+    const shares = await this.shareService.bonusesFor(cashes);
     // Barcha holatlar ro'yxatda ko'rinadi, jami summalarga faqat faollari kiradi
     const items = cashes.map((cash) => {
       const active = isActiveStatus(cash.status);
+      const sb = active
+        ? ShareService.of(shares, cash.id, targetUserId)
+        : undefined;
       return {
         id: cash.id,
         seqNo: cash.seq_no,
@@ -2256,7 +2297,16 @@ export class CashService {
         netto: getNetto(cash),
         profit: getProfit(cash),
         debt: getDebt(cash),
-        bonus: active ? getPersonalShare(cash, targetUserId, sharePercent) : 0,
+        bonus: sb?.bonus ?? 0,
+        // 5.6a: "Juma · +5%" (bonus kuni bo'lsa) va shu kassaga qo'llangan foiz
+        dayLabel: dayLabel(
+          tashkentWeekday(cash.created_at),
+          sb?.dayBonusPct ?? 0,
+        ),
+        bonusPct: sb ? sb.basePct + sb.dayBonusPct : null,
+        // 5.6a (2.3a): oy yopilgan - ulush yakuniy; kechikkan - yopilgandan keyin qo'shilgan (alohida hisob)
+        shareFinal: !!sb?.closed,
+        shareLate: sb?.late ? sb.month : null,
         bonusTaken: cash.is_bonus_taken,
         active,
       };

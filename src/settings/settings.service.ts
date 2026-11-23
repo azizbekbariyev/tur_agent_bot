@@ -87,12 +87,23 @@ export class SettingsService {
     return this.merge((await this.row()).data);
   }
 
+  /** 5.6a: ulush qoidalari login serveridan kelganmi (share_rule jadvalida yozuv bor) */
+  async shareManaged(): Promise<boolean> {
+    const rows: unknown[] = await this.repo.manager.query(
+      'SELECT 1 FROM share_rule LIMIT 1',
+    );
+    return rows.length > 0;
+  }
+
   async getSharePercent(): Promise<number> {
     return (await this.get()).employeeSharePercent;
   }
 
   async update(dto: UpdateSettingsDto): Promise<AppSettings> {
     const current = this.merge((await this.row()).data);
+    // 5.6a: ulush qoidasini login serveri (firma superadmini) boshqarsa, filialda foiz o'zgarmaydi
+    // (frontend maydonni yuborsa ham e'tiborsiz qoldiriladi - eski qoida tarix uchun saqlanadi)
+    const shareLocked = await this.shareManaged();
     const next: AppSettings = {
       brand: {
         ...current.brand,
@@ -100,8 +111,9 @@ export class SettingsService {
       },
       reminders: { ...current.reminders, ...defined(dto.reminders) },
       monthlyTarget: dto.monthlyTarget ?? current.monthlyTarget,
-      employeeSharePercent:
-        dto.employeeSharePercent ?? current.employeeSharePercent,
+      employeeSharePercent: shareLocked
+        ? current.employeeSharePercent
+        : (dto.employeeSharePercent ?? current.employeeSharePercent),
     };
     if (dto.reminders?.days) {
       next.reminders.days = [...new Set(dto.reminders.days)].sort(

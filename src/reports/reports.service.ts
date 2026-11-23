@@ -5,10 +5,10 @@ import ExcelJS from 'exceljs';
 import { Cash } from '../bot/models/cash';
 import { PartnerPayment } from '../bot/models/partner_payment';
 import { SettingsService } from '../settings/settings.service';
+import { ShareService } from '../settings/share.service';
 import { parseDate, tashkentDate } from '../common/date';
 import { ExportQueryDto } from '../cash/dto/cash.dto';
 import {
-  getPersonalShare,
   participantShare,
   getBrutto,
   getDebt,
@@ -132,6 +132,7 @@ export class ReportsService {
     @InjectRepository(PartnerPayment)
     private readonly paymentRepository: Repository<PartnerPayment>,
     private readonly settingsService: SettingsService,
+    private readonly shareService: ShareService,
   ) {}
 
   private cashes(start: Date, end: Date) {
@@ -160,7 +161,6 @@ export class ReportsService {
   private async rows(dto: ExportQueryDto, start: Date, end: Date) {
     const t = T[dto.lang ?? 'uz'];
     const h = t.h;
-    const sharePercent = await this.settingsService.getSharePercent();
 
     if (dto.type === 'partner-payments') {
       const payments = await this.paymentRepository
@@ -209,6 +209,8 @@ export class ReportsService {
     const cashes = await this.cashes(start, end);
 
     if (dto.type === 'employees') {
+      // 5.6a: ulush kassa sanasidagi qoida bo'yicha (bonus foizlari tizimi)
+      const shares = await this.shareService.bonusesFor(cashes);
       const by = new Map<
         number,
         {
@@ -240,7 +242,7 @@ export class ReportsService {
         e.tourists += Number(cash.turist_count ?? 0);
         e.brutto += getBrutto(cash) * share;
         e.profit += getProfit(cash) * share;
-        e.bonus += getPersonalShare(cash, u.id, sharePercent);
+        e.bonus += ShareService.of(shares, cash.id, u.id)?.bonus ?? 0;
         e.debt += Math.max(getDebt(cash), 0) * share;
         by.set(u.id, e);
       };
