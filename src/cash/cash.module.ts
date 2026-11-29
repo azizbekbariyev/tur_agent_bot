@@ -19,6 +19,7 @@ import { UserSession } from '../bot/models/user_session';
 import { CashNotificationService } from './cash-notification.service';
 import { VoucherService } from './voucher.service';
 import { SettingsModule } from '../settings/settings.module';
+import { AlertsModule } from '../alerts/alerts.module';
 import { LoginServerClient } from '../auth/login-server.client';
 
 @Module({
@@ -38,6 +39,7 @@ import { LoginServerClient } from '../auth/login-server.client';
       UserSession,
     ]),
     BotModule,
+    AlertsModule,
     SettingsModule,
   ],
   controllers: [CashController],

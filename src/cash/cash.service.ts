@@ -43,6 +43,7 @@ import { isValidUsername, normalizeUsername } from '../common/username';
 import { CashNotificationService } from './cash-notification.service';
 import { SettingsService } from '../settings/settings.service';
 import { bonusTotals } from './bonus-totals';
+import { AlertsService } from '../alerts/alerts.service';
 import { ShareService, type ParticipantBonus } from '../settings/share.service';
 import { dayLabel, ruleFor } from './share-engine';
 import { linkPassengersToClients } from '../clients/client-link';
@@ -278,6 +279,7 @@ export class CashService {
     private readonly settingsService: SettingsService,
     private readonly loginServer: LoginServerClient,
     private readonly shareService: ShareService,
+    private readonly alertsService: AlertsService,
   ) {}
 
   /* ================================ yordamchilar ================================ */
@@ -1371,6 +1373,8 @@ export class CashService {
       cash: { id: cash.id },
       changedByUser: { id: user.id },
     });
+    // 5.6c: "Foyda juda kam" (o'sha tranzaksiyada)
+    await this.alertsService.evaluateCash(manager, cash.id, user.id);
 
     return cash;
   }
@@ -1708,6 +1712,13 @@ export class CashService {
           where: { id: In(body.deletedMoneyIds), cash: { id } },
         });
         for (const m of toDelete) pushHistory('money', moneyText(m), '');
+        // 5.6c: "Katta summa o'chirildi" - to'lov butunlay o'chiriladi, ma'lumot OLDIN yoziladi
+        await this.alertsService.onMoneysDeleting(
+          manager,
+          cash,
+          toDelete,
+          user.id,
+        );
         if (toDelete.length) {
           await moneyRepo.delete({ id: In(toDelete.map((m) => m.id)) });
         }
@@ -1896,6 +1907,8 @@ export class CashService {
         });
       }
       await syncContractAfterCashChange(manager, id, user.id);
+      // 5.6c: "Foyda juda kam" (saqlangan xizmatlar va tushum bo'yicha)
+      await this.alertsService.evaluateCash(manager, id, user.id);
 
       return { cash, oldStatus, statusChanged, sentBack };
     });
@@ -1935,6 +1948,8 @@ export class CashService {
         user: { id: user.id },
         cash: { id },
       });
+      // 5.6c: bekor qilinsa / qoralamaga qaytsa - "Foyda juda kam" yopiladi; tasdiqlansa - baholanadi
+      await this.alertsService.evaluateCash(manager, id, user.id);
       await manager.getRepository(CashStatusHistory).save({
         status: body.status,
         comment,
@@ -2030,16 +2045,19 @@ export class CashService {
       throw new ForbiddenException('Kassani faqat rahbar o‘chira oladi');
     }
 
-    await this.cashRepository.update(
-      { id },
-      { isDeleted: true, updated_at: new Date() },
-    );
-    await this.historyRepository.save({
-      name: 'cash',
-      old_column: cash.cash_number,
-      new_column: "o'chirildi",
-      user: { id: user.id },
-      cash: { id },
+    await this.dataSource.transaction(async (m) => {
+      await m
+        .getRepository(Cash)
+        .update({ id }, { isDeleted: true, updated_at: new Date() });
+      await m.getRepository(History).save({
+        name: 'cash',
+        old_column: cash.cash_number,
+        new_column: "o'chirildi",
+        user: { id: user.id },
+        cash: { id },
+      });
+      // 5.6c: "Katta summa o'chirildi" (tushum >= chegara), ochiq "Foyda juda kam" yopiladi
+      await this.alertsService.onCashDeleted(m, id, user.id);
     });
     return { success: true };
   }
