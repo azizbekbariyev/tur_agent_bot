@@ -6,6 +6,7 @@ import { Cash } from '../bot/models/cash';
 import { PartnerPayment } from '../bot/models/partner_payment';
 import { SettingsService } from '../settings/settings.service';
 import { ShareService } from '../settings/share.service';
+import { buildShareSheet, type ShareSheet } from './share-sheet';
 import { parseDate, tashkentDate } from '../common/date';
 import { ExportQueryDto } from '../cash/dto/cash.dto';
 import {
@@ -266,6 +267,13 @@ export class ReportsService {
         rows: [...by.values()]
           .sort((a, b) => b.profit - a.profit)
           .map((e) => ({ ...e, bonus: Math.round(e.bonus) })),
+        // 5.6a: ikkinchi varaq "Ulush hisobi" (faqat xlsx) - har kassa bo'yicha foiz, bonus kuni, oy holati
+        extra: buildShareSheet(
+          dto.lang ?? 'uz',
+          cashes,
+          shares,
+          new Map([...by.entries()].map(([id, e]) => [id, e.name])),
+        ),
       };
     }
 
@@ -329,7 +337,11 @@ export class ReportsService {
     const start = parseDate(dto.startDate, 'startDate');
     const end = parseDate(dto.endDate, 'endDate');
     const format = dto.format ?? 'xlsx';
-    const { columns, rows } = await this.rows(dto, start, end);
+    const { columns, rows, extra } = (await this.rows(dto, start, end)) as {
+      columns: Column[];
+      rows: Record<string, unknown>[];
+      extra?: ShareSheet;
+    };
 
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet(dto.type);
@@ -337,6 +349,15 @@ export class ReportsService {
     sheet.getRow(1).font = { bold: true };
     sheet.views = [{ state: 'frozen', ySplit: 1 }];
     sheet.addRows(rows);
+    if (extra && format === 'xlsx') {
+      const ws = workbook.addWorksheet(extra.name);
+      ws.columns = extra.columns;
+      ws.getRow(1).font = { bold: true };
+      ws.views = [{ state: 'frozen', ySplit: 1 }];
+      ws.addRows(extra.rows);
+      for (const n of extra.boldRows) ws.getRow(n).font = { bold: true };
+      for (const key of ['profit', 'bonus']) ws.getColumn(key).numFmt = '#,##0';
+    }
 
     const filename = `${dto.type}-${tashkentDate(start)}_${tashkentDate(end)}.${format}`;
     if (format === 'csv') {

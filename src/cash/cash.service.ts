@@ -42,7 +42,8 @@ import { revokeUserSessions } from '../auth/sessions';
 import { isValidUsername, normalizeUsername } from '../common/username';
 import { CashNotificationService } from './cash-notification.service';
 import { SettingsService } from '../settings/settings.service';
-import { ShareService } from '../settings/share.service';
+import { bonusTotals } from './bonus-totals';
+import { ShareService, type ParticipantBonus } from '../settings/share.service';
 import { dayLabel, ruleFor } from './share-engine';
 import { linkPassengersToClients } from '../clients/client-link';
 import { findOrCreatePartner } from '../partners/partners.service';
@@ -490,7 +491,9 @@ export class CashService {
     ];
   }
 
-  private mapListItem(cash: Cash) {
+  private mapListItem(cash: Cash, shares?: Map<number, ParticipantBonus[]>) {
+    // 5.6a: kassa sanasidagi bonus kuni ("Juma · +5%") va yopilgan oy belgilari (ikkala ishtirokchida bir xil)
+    const sb = shares?.get(cash.id)?.[0];
     const passengers = [...(cash.passengers ?? [])].sort(byId);
     const bruttoUzs = getBrutto(cash);
     const netto = num(cash.netto);
@@ -521,6 +524,12 @@ export class CashService {
       totalAmount: netto,
       totalAmountCurrency: 'UZS',
       isBonusTaken: cash.is_bonus_taken,
+      dayLabel: dayLabel(
+        tashkentWeekday(cash.created_at),
+        sb?.dayBonusPct ?? 0,
+      ),
+      shareFinal: !!sb?.closed,
+      shareLate: sb?.late ? sb.month : null,
     };
   }
 
@@ -1134,16 +1143,19 @@ export class CashService {
             passengers: true,
             user: true,
             additionalUser: true,
+            // ulush hisobi boshqa sahifalardagi kabi xizmatlardan (getProfit)
+            cashServices: true,
           },
         })
       : [];
     const byKey = new Map(cashes.map((c) => [c.id, c]));
+    const shares = await this.shareService.bonusesFor(cashes);
 
     return {
       data: ids
         .map((id) => byKey.get(id))
         .filter((c): c is Cash => !!c)
-        .map((c) => this.mapListItem(c)),
+        .map((c) => this.mapListItem(c, shares)),
       total,
       page,
       limit,
@@ -2506,6 +2518,9 @@ export class CashService {
       },
       items,
       totalProfit: sum('profit'),
+      // 5.6a (egasi qarori 2026-11-29): Hisoblangan = Berilgan + Qoldiq (har biri so'mgacha yaxlitlangan,
+      // tenglik aniq). totalBonus - eski frontend uchun (avvalgidek: berilmagan qismi).
+      ...bonusTotals(activeItems),
       totalBonus: activeItems
         .filter((i) => !i.bonusTaken)
         .reduce((s, i) => s + i.bonus, 0),

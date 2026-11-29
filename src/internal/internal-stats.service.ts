@@ -542,8 +542,14 @@ export class InternalStatsService {
         clientCashes: clients.length,
         overdueCashes: clients.filter((x) => (x.daysToDeparture ?? 1) < 0)
           .length,
-        partnerDebt: round(partners.reduce((a, x) => a + x.debt, 0)),
-        partnerAdvance: round(partners.reduce((a, x) => a + x.advance, 0)),
+        // Bosh sahifa (stats) bilan aynan bir xil: xom qoldiqlar yig'indisi, keyin yaxlitlash
+        // (yaxlitlangan qatorlarni qo'shish 1-2 so'm farq berishi mumkin edi)
+        partnerDebt: round(
+          partner.items.reduce((a, i) => a + Math.max(num(i.remaining), 0), 0),
+        ),
+        partnerAdvance: round(
+          partner.items.reduce((a, i) => a + Math.max(-num(i.remaining), 0), 0),
+        ),
       },
     };
   }
