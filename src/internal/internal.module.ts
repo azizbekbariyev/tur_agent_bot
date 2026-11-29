@@ -4,6 +4,8 @@ import { Cash } from '../bot/models/cash';
 import { AuthModule } from '../auth/auth.module';
 import { CashModule } from '../cash/cash.module';
 import { PartnersModule } from '../partners/partners.module';
+import { SettingsModule } from '../settings/settings.module';
+import { InternalShareController } from './internal-share.controller';
 import { InternalStatsController } from './internal-stats.controller';
 import { InternalStatsService } from './internal-stats.service';
 
@@ -14,8 +16,9 @@ import { InternalStatsService } from './internal-stats.service';
     AuthModule,
     CashModule,
     PartnersModule,
+    SettingsModule,
   ],
-  controllers: [InternalStatsController],
+  controllers: [InternalStatsController, InternalShareController],
   providers: [InternalStatsService],
 })
 export class InternalModule {}
