@@ -13,6 +13,9 @@ import { Cash } from '../bot/models/cash';
 import { Money } from '../bot/models/money';
 import { User } from '../bot/models/user';
 import {
+  ACTIVE_STATUS_SQL,
+  BRUTTO_UZS_SQL,
+  PROFIT_SQL,
   cashLabel,
   getBrutto,
   getProfit,
@@ -383,6 +386,8 @@ export class AlertsService implements OnModuleInit {
         seenSuper: a.seenSuperAt
           ? { by: a.seenSuperBy, at: a.seenSuperAt }
           : null,
+        // 5.6d: Telegram'ga "darhol" yuborilgan vaqt
+        notifiedAt: a.notifiedAt,
       })),
     };
   }
@@ -446,4 +451,47 @@ export class AlertsService implements OnModuleInit {
     'big_delete_cash',
     'big_delete_money',
   ];
+
+  /** 5.6d: hisobot boti "Katta summa o'chirildi" ni yubordi (login serveridan, imzolangan) */
+  async markNotified(ids: unknown) {
+    if (
+      !Array.isArray(ids) ||
+      !ids.length ||
+      ids.length > 500 ||
+      !ids.every((x) => Number.isInteger(x) && x > 0)
+    )
+      throw new BadRequestException('ids');
+    const res = await this.alertRepo
+      .createQueryBuilder()
+      .update()
+      .set({ notifiedAt: () => 'now()' })
+      .where('id IN (:...ids) AND notified_at IS NULL', { ids })
+      .execute();
+    return { ok: true, updated: res.affected ?? 0 };
+  }
+
+  /**
+   * 5.6d (egasi, R2): kunlik hisobot "bugun 00:00-21:00" (kassa sanasi bo'yicha). Hech qaysi hisobotdan tushib
+   * qolmasligi uchun - "oldingi hisobotdan keyin kiritilgan o'tgan sanali kassalar":
+   *   kassa sanasi < before (bugungi davr boshi) VA (kiritilgan > since (oldingi hisobot vaqti) YOKI
+   *   kassa sanasi >= prevEnd (oldingi hisobot davri tugagan payt, kecha 21:00)).
+   * Kiritilgan vaqt = kassaning birinchi holat tarixi yozuvi (har yangi kassada yoziladi; "Kassa sanasi"
+   * o'zgartirilsa ham o'zgarmaydi). Tarixi yo'q eski kassalar faqat ikkinchi shart bilan.
+   */
+  async lateCashes(since: Date, prevEnd: Date, before: Date) {
+    const [row]: { n: string; brutto: string; profit: string }[] =
+      await this.cashRepo.query(
+        `SELECT count(*) AS n, COALESCE(sum(${BRUTTO_UZS_SQL}), 0) AS brutto, COALESCE(sum(${PROFIT_SQL}), 0) AS profit
+       FROM cash c LEFT JOIN brutto b ON b.id = c.brutto_id
+       LEFT JOIN LATERAL (SELECT min(h.created_at) AS entered FROM cash_status_history h WHERE h.cash_id = c.id) e ON true
+       WHERE c.is_deleted = false AND ${ACTIVE_STATUS_SQL} AND c.created_at < $3
+         AND (e.entered > $1 OR c.created_at >= $2)`,
+        [since, prevEnd, before],
+      );
+    return {
+      count: num(row?.n),
+      brutto: Math.round(num(row?.brutto)),
+      profit: Math.round(num(row?.profit)),
+    };
+  }
 }

@@ -51,6 +51,33 @@ export class InternalAlertsController {
     return this.alerts.seenBySuper(p.ids, p.by);
   }
 
+  /** 5.6d: hisobot boti "Katta summa o'chirildi" ni yubordi */
+  @Post('alerts/notified')
+  @HttpCode(200)
+  async notified(@Headers('authorization') authorization: string | undefined) {
+    const p = await this.oidc.verifyServiceToken(
+      authorization,
+      ALERT_TOKEN_TYP,
+    );
+    return this.alerts.markNotified(p.ids);
+  }
+
+  /** 5.6d (R2): oldingi kunlik hisobotdan keyin kiritilgan o'tgan sanali kassalar */
+  @Get('report/late')
+  @Header('Cache-Control', 'no-store')
+  async late(
+    @Headers('authorization') authorization: string | undefined,
+    @Query('since') since?: string,
+    @Query('prevEnd') prevEnd?: string,
+    @Query('before') before?: string,
+  ) {
+    await this.oidc.verifyServiceToken(authorization, STATS_TOKEN_TYP);
+    const d = [since, prevEnd, before].map((v) => new Date(String(v ?? '')));
+    if (d.some((x) => Number.isNaN(x.getTime())))
+      throw new BadRequestException('since, prevEnd, before');
+    return this.alerts.lateCashes(d[0], d[1], d[2]);
+  }
+
   @Post('settings')
   @HttpCode(200)
   async settings(@Headers('authorization') authorization: string | undefined) {
