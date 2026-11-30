@@ -316,7 +316,9 @@ export class AlertsService implements OnModuleInit {
       qb.andWhere(
         audience === 'admin'
           ? 'a.resolved_at IS NULL AND a.seen_admin_at IS NULL'
-          : "((a.kind = 'low_profit' AND a.resolved_at IS NULL) OR a.seen_super_at IS NULL)",
+          : // superadmin: "kam foyda" - faqat yopilmagani (yopilgani ko'rilmagan bo'lsa ham "ochiq" emas -
+            // sanoq bilan bir xil; 5.6d Telegram ham shu ro'yxatga tayanadi); "katta o'chirish" - ko'rilmagani
+            "((a.kind = 'low_profit' AND a.resolved_at IS NULL) OR (a.kind <> 'low_profit' AND a.seen_super_at IS NULL))",
       );
     }
     const alerts = await qb.getMany();
